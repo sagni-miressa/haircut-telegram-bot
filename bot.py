@@ -21,13 +21,16 @@ from telegram.ext import (
 
 # --- CONFIGURATION (Loaded safely from server environment variables) ---
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
-ADMIN_GROUP_ID = int(os.environ.get("ADMIN_GROUP_ID", "-5400441065"))
+ADMIN_GROUP_ID = int(os.environ.get("ADMIN_GROUP_ID", "0"))
 
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN environment variable is missing! Set it in your cloud host or terminal before running.")
 
 # Conversation states
 LANG, NAME, PHONE, SERVICES, MODE, LOCATION, SLOT = range(7)
+
+# Persistent bottom button label
+BOOK_AGAIN_BTN = "💈 Book Again / እንደገና ይዘዙ"
 
 # Catalog (Price in Birr, Duration in mins)
 CATALOG = {
@@ -147,7 +150,7 @@ async def set_lang(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     await query.answer()
     lang = query.data.split("_")[1]
     context.user_data["lang"] = lang
-    await query.message.reply_text(TEXT[lang]["ask_name"])
+    await query.message.reply_text(TEXT[lang]["ask_name"], reply_markup=ReplyKeyboardRemove())
     return NAME
 
 async def set_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -265,8 +268,14 @@ async def finalize_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     conn.commit()
     conn.close()
 
-    # Confirm to customer
+    # Confirm to customer and show persistent bottom Start/Book Again button
+    again_kb = ReplyKeyboardMarkup([[BOOK_AGAIN_BTN]], resize_keyboard=True)
     await query.edit_message_text(TEXT[lang]["confirmed"], parse_mode="Markdown")
+    await context.bot.send_message(
+        chat_id=update.effective_chat.id,
+        text="👇 Tap the button below anytime to make another booking:",
+        reply_markup=again_kb,
+    )
 
     # Notify Barbers Group
     mode_badge = "🏠 HOME SERVICE" if context.user_data["mode"] == "HOME" else "💈 IN-SHOP"
@@ -358,9 +367,12 @@ async def barber_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
             query.message.text + f"\n✔️ **Completed by {barber}**",
             parse_mode="Markdown",
         )
+        again_kb = ReplyKeyboardMarkup([[BOOK_AGAIN_BTN]], resize_keyboard=True)
         await context.bot.send_message(
             chat_id=customer_id,
-            text="🙏 Thank you for choosing us! Your haircut service is complete. Type /start anytime to book again.",
+            text="🙏 Thank you for choosing us! Your haircut service is complete.\nTap **💈 Book Again / እንደገና ይዘዙ** below anytime to book again.",
+            reply_markup=again_kb,
+            parse_mode="Markdown",
         )
 
     conn.close()
@@ -369,8 +381,13 @@ def main():
     init_db()
     app = Application.builder().token(BOT_TOKEN).build()
 
+    start_triggers = [
+        CommandHandler("start", start),
+        MessageHandler(filters.Regex(f"^{BOOK_AGAIN_BTN}$"), start),
+    ]
+
     conv = ConversationHandler(
-        entry_points=[CommandHandler("start", start)],
+        entry_points=start_triggers,
         states={
             LANG: [CallbackQueryHandler(set_lang, pattern="^lang_")],
             NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, set_name)],
@@ -380,7 +397,7 @@ def main():
             LOCATION: [MessageHandler(filters.LOCATION | (filters.TEXT & ~filters.COMMAND), handle_location)],
             SLOT: [CallbackQueryHandler(finalize_order, pattern="^slot_")],
         },
-        fallbacks=[CommandHandler("start", start)],
+        fallbacks=start_triggers,
     )
 
     app.add_handler(conv)
